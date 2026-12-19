@@ -1,0 +1,1860 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>THE RESIDENCE — 無限集合住宅</title>
+
+<style>
+*{box-sizing:border-box}
+html,body{
+  margin:0;width:100%;height:100%;
+  overflow:hidden;background:#151719;
+  font-family:"Yu Gothic",sans-serif;
+  color:#eee;
+}
+canvas{display:block}
+#start{
+  position:fixed;inset:0;z-index:20;
+  display:flex;align-items:center;justify-content:center;
+  flex-direction:column;
+  background:linear-gradient(120deg,#10151ad9,#19181485);
+  backdrop-filter:blur(5px);
+  cursor:pointer;
+}
+#start h1{
+  font-family:Georgia,serif;
+  font-size:clamp(28px,5vw,65px);
+  font-weight:400;letter-spacing:.21em;
+  margin:0 0 16px;
+}
+#start .sub{
+  font-size:12px;letter-spacing:.5em;
+  color:#d1c6b5;
+}
+#start .play{
+  margin-top:65px;border:1px solid #ffffff60;
+  padding:17px 42px;
+  font-size:13px;letter-spacing:.2em;
+  background:#ffffff09;
+}
+#start .help{
+  margin-top:28px;
+  font-size:12px;line-height:2.3;
+  text-align:center;color:#ffffffad;
+}
+#hud{
+  position:fixed;inset:0;
+  pointer-events:none;z-index:5;
+  display:none;
+}
+#dot{
+  position:absolute;left:50%;top:50%;
+  transform:translate(-50%,-50%);
+  width:5px;height:5px;
+  border-radius:50%;background:#ffffffda;
+  box-shadow:0 0 5px #000;
+}
+#prompt{
+  position:absolute;top:55%;left:50%;
+  transform:translateX(-50%);
+  font-size:13px;letter-spacing:.06em;
+  background:#101215a8;padding:9px 16px;
+  border-radius:3px;white-space:nowrap;
+  display:none;
+}
+#location{
+  position:absolute;left:32px;bottom:30px;
+  font-family:monospace;
+  font-size:12px;letter-spacing:.13em;
+  text-shadow:0 1px 4px black;
+  opacity:.8;
+}
+#status{
+  position:absolute;bottom:30px;right:32px;
+  font-size:12px;opacity:.8;
+  text-shadow:0 1px 4px black;
+}
+#note{
+  position:fixed;z-index:15;
+  left:50%;top:50%;
+  transform:translate(-50%,-50%) rotate(-1deg);
+  background:#e8e1cf;color:#393832;
+  width:min(460px,90vw);padding:48px;
+  box-shadow:0 20px 100px #000b;
+  line-height:2.1;display:none;
+  font-family:serif;
+}
+#note small{opacity:.65}
+#vignette{
+  position:fixed;inset:0;z-index:3;
+  pointer-events:none;
+  background:radial-gradient(ellipse at center,
+    transparent 46%,#11151a08 72%,#0a0c112b 100%);
+}
+</style>
+
+<script type="importmap">
+{
+  "imports":{
+    "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+
+<body>
+
+<div id="start">
+  <h1>THE RESIDENCE</h1>
+  <div class="sub">終わりのない集合住宅</div>
+  <div class="play">クリックして入室</div>
+  <div class="help">
+    WASD — 移動　 /　マウス — 視点<br>
+    E — 調べる　 /　G — 持つ　 /　R — 回転<br>
+    ベランダから、別の部屋へ移動できます。
+  </div>
+</div>
+
+<div id="vignette"></div>
+
+<div id="hud">
+  <div id="dot"></div>
+  <div id="prompt"></div>
+  <div id="location"></div>
+  <div id="status"></div>
+</div>
+
+<div id="note"></div>
+
+<script type="module">
+
+import * as THREE from "three";
+import {RoundedBoxGeometry}
+  from "three/addons/geometries/RoundedBoxGeometry.js";
+
+const $=id=>document.getElementById(id);
+const PI=Math.PI;
+const clamp=THREE.MathUtils.clamp;
+
+const scene=new THREE.Scene();
+
+const camera=new THREE.PerspectiveCamera(
+  70,innerWidth/innerHeight,.035,430
+);
+
+camera.rotation.order="YXZ";
+
+const renderer=new THREE.WebGLRenderer({
+  antialias:true,
+  powerPreference:"high-performance"
+});
+
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.65));
+
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.08;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+
+document.body.appendChild(renderer.domElement);
+
+scene.background=new THREE.Color(0xd0d7da);
+scene.fog=new THREE.FogExp2(0xc5ced1,.009);
+
+const clock=new THREE.Clock();
+const ray=new THREE.Raycaster();
+const downRay=new THREE.Raycaster();
+
+const V3=THREE.Vector3;
+
+// ---------------------------------------
+// 再現可能な乱数
+// ---------------------------------------
+
+function rng(seed){
+  return ()=>{
+    seed|=0;
+    seed=seed+0x6D2B79F5|0;
+    let t=Math.imul(seed^seed>>>15,1|seed);
+    t=t+Math.imul(t^t>>>7,61|t)^t;
+    return ((t^t>>>14)>>>0)/4294967296;
+  };
+}
+
+function seedAt(x,z){
+  return Math.imul(x,73856093)^
+         Math.imul(z,19349663)^937781;
+}
+
+const rand=rng(7213);
+
+// ---------------------------------------
+// プロシージャルテクスチャ
+// ---------------------------------------
+
+function texture(w,h,draw){
+  const c=document.createElement("canvas");
+  c.width=w;c.height=h;
+  const ctx=c.getContext("2d");
+  draw(ctx,w,h);
+  const t=new THREE.CanvasTexture(c);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping;
+  t.colorSpace=THREE.SRGBColorSpace;
+  t.anisotropy=Math.min(
+    8,renderer.capabilities.getMaxAnisotropy()
+  );
+  return t;
+}
+
+function grain(ctx,w,h,count,opacity){
+  for(let i=0;i<count;i++){
+    const v=rand()>.5?255:0;
+    ctx.fillStyle=`rgba(${v},${v},${v},${rand()*opacity})`;
+    ctx.fillRect(rand()*w,rand()*h,1+rand(),1+rand());
+  }
+}
+
+function woodTex(floor=false){
+  return texture(1024,1024,(c,w,h)=>{
+    c.fillStyle="#967658";
+    c.fillRect(0,0,w,h);
+
+    const rows=floor?12:1;
+    const bh=h/rows;
+
+    for(let row=0;row<rows;row++){
+      const y=row*bh;
+      const light=43+rand()*10;
+
+      c.fillStyle=`hsl(${28+rand()*5},28%,${light}%)`;
+      c.fillRect(0,y,w,bh);
+
+      for(let k=0;k<(floor?100:1200);k++){
+        const yy=y+rand()*bh;
+        const amp=rand()*3;
+        const phase=rand()*18;
+
+        c.strokeStyle=rand()>.55
+          ?`rgba(55,29,12,${rand()*.19})`
+          :`rgba(255,224,183,${rand()*.14})`;
+
+        c.lineWidth=.3+rand()*1.5;
+        c.beginPath();
+
+        for(let x=0;x<=w;x+=8){
+          const dy=Math.sin(x*.015+phase)*amp+
+                   Math.sin(x*.055+phase)*.5;
+          c.lineTo(x,yy+dy);
+        }
+        c.stroke();
+      }
+
+      if(floor){
+        c.fillStyle="#33231870";
+        c.fillRect(0,y,w,1.7);
+
+        c.fillStyle="#f7dcb538";
+        c.fillRect(0,y+2,w,1);
+
+        const offset=rand()*380;
+        for(let x=offset;x<w;x+=350+rand()*120){
+          c.fillStyle="#34201270";
+          c.fillRect(x,y,1.5,bh);
+        }
+      }
+    }
+
+    grain(c,w,h,95000,.09);
+  });
+}
+
+const floorTex=woodTex(true);
+floorTex.repeat.set(2,2);
+
+const wood=woodTex();
+
+const plaster=texture(512,512,(c,w,h)=>{
+  c.fillStyle="#e6e2d9";c.fillRect(0,0,w,h);
+  grain(c,w,h,100000,.08);
+});
+
+plaster.repeat.set(3,2);
+
+const fabric=texture(512,512,(c,w,h)=>{
+  c.fillStyle="#e2ded4";c.fillRect(0,0,w,h);
+
+  for(let i=0;i<512;i+=3){
+    c.fillStyle="#493d3010";
+    c.fillRect(i,0,1,h);
+    c.fillRect(0,i,w,1);
+
+    c.fillStyle="#ffffff22";
+    c.fillRect(i+1,0,1,h);
+  }
+  grain(c,w,h,30000,.12);
+});
+
+fabric.repeat.set(4,4);
+
+const concrete=texture(512,512,(c,w,h)=>{
+  c.fillStyle="#999b99";c.fillRect(0,0,w,h);
+  grain(c,w,h,130000,.17);
+
+  for(let i=0;i<50;i++){
+    c.fillStyle="#4b4e5010";
+    c.fillRect(rand()*w,rand()*h,rand()*4,rand()*65);
+  }
+});
+
+concrete.repeat.set(2,2);
+
+const paperTex=texture(512,720,(c,w,h)=>{
+  c.fillStyle="#eee9db";c.fillRect(0,0,w,h);
+
+  c.fillStyle="#4b4b48";
+  c.font="bold 23px serif";
+  c.fillText("RESIDENT RECORD",48,64);
+
+  c.fillStyle="#77736e";
+  c.fillRect(48,85,410,2);
+
+  for(let i=0;i<26;i++){
+    for(let j=0;j<5;j++){
+      c.fillStyle=`rgba(46,46,43,${.3+rand()*.25})`;
+      c.fillRect(50+j*78,124+i*19,40+rand()*33,3);
+    }
+  }
+
+  c.strokeStyle="#9f49468a";
+  c.lineWidth=3;c.beginPath();
+  c.arc(390,635,36,0,PI*2);c.stroke();
+
+  grain(c,w,h,15000,.06);
+});
+
+const aoTex=texture(256,256,(c,w,h)=>{
+  const g=c.createRadialGradient(128,128,0,128,128,128);
+  g.addColorStop(0,"rgba(23,15,10,.65)");
+  g.addColorStop(.48,"rgba(24,17,11,.33)");
+  g.addColorStop(.8,"rgba(28,20,14,.09)");
+  g.addColorStop(1,"rgba(28,20,14,0)");
+  c.fillStyle=g;c.fillRect(0,0,w,h);
+});
+
+// ---------------------------------------
+// マテリアル
+// ---------------------------------------
+
+function mat(color,roughness=.78,extra={}){
+  return new THREE.MeshStandardMaterial({
+    color,roughness,...extra
+  });
+}
+
+const M={
+  floor:mat(0xffffff,.59,{
+    map:floorTex,bumpMap:floorTex,bumpScale:.012
+  }),
+  wall:mat(0xfffdf9,.93,{
+    map:plaster,bumpMap:plaster,bumpScale:.018
+  }),
+  ceiling:mat(0xf3f0e9,.95),
+  wood:mat(0xe1c2a0,.55,{
+    map:wood,bumpMap:wood,bumpScale:.009
+  }),
+  darkwood:mat(0x92745d,.62,{
+    map:wood,bumpMap:wood,bumpScale:.01
+  }),
+  frame:mat(0x414244,.36,{metalness:.65}),
+  metal:mat(0xa4a19b,.32,{metalness:.78}),
+  black:mat(0x272a2d,.67),
+  beige:mat(0xd6c7ab,.9),
+  white:mat(0xf4f0e9,.8),
+  cloth:mat(0xfffdf8,.99,{
+    map:fabric,bumpMap:fabric,bumpScale:.025
+  }),
+  concrete:mat(0xdadada,.91,{
+    map:concrete,bumpMap:concrete,bumpScale:.02
+  }),
+  cardboard:mat(0xb5936c,.94),
+  tape:mat(0xb59b75,.48),
+  page:mat(0xe5dece,.96),
+  document:mat(0xffffff,.95,{map:paperTex}),
+  glass:mat(0xadc2cf,.17,{
+    transparent:true,opacity:.15,
+    depthWrite:false,metalness:.12
+  }),
+  shade:mat(0xe2c7a3,.9,{
+    side:THREE.DoubleSide
+  })
+};
+
+const bookColors=[
+  0x694942,0x34424b,0x737864,0xb68c58,
+  0x443b3b,0x7d8585,0x9b6d62,0xd0c3a8
+].map(c=>mat(c,.8));
+
+const clothColors=[
+  0xb3b5ae,0x8a969e,0xb6a695,
+  0xa8a397,0x929e92
+].map(c=>mat(c,.97,{
+  map:fabric,bumpMap:fabric,bumpScale:.022
+}));
+
+const geoCache=new Map();
+
+function geometry(w,h,d,r=0){
+  const key=[w,h,d,r].join(",");
+  if(!geoCache.has(key)){
+    geoCache.set(key,r>0
+      ?new RoundedBoxGeometry(
+        w,h,d,2,Math.min(r,w*.45,h*.45,d*.45)
+      )
+      :new THREE.BoxGeometry(w,h,d)
+    );
+  }
+  return geoCache.get(key);
+}
+
+function box(p,w,h,d,m,x,y,z,r=0){
+  const obj=new THREE.Mesh(geometry(w,h,d,r),m);
+  obj.position.set(x,y,z);
+  obj.castShadow=true;
+  obj.receiveShadow=true;
+  p.add(obj);
+  return obj;
+}
+
+function group(p,x=0,y=0,z=0){
+  const g=new THREE.Group();
+  g.position.set(x,y,z);
+  p.add(g);
+  return g;
+}
+
+function cylinder(p,a,b,h,m,x,y,z,n=24,open=false){
+  const o=new THREE.Mesh(
+    new THREE.CylinderGeometry(a,b,h,n,1,open),m
+  );
+  o.position.set(x,y,z);
+  o.castShadow=true;o.receiveShadow=true;
+  p.add(o);
+  return o;
+}
+
+const aoMaterial=new THREE.MeshBasicMaterial({
+  map:aoTex,transparent:true,
+  depthWrite:false,opacity:.48,
+  polygonOffset:true,polygonOffsetFactor:-1
+});
+
+function contact(p,w,d,x=0,y=.006,z=0){
+  const o=new THREE.Mesh(
+    new THREE.PlaneGeometry(w,d),aoMaterial
+  );
+  o.rotation.x=-PI/2;
+  o.position.set(x,y,z);
+  o.userData.ignore=true;
+  p.add(o);
+  return o;
+}
+
+// ---------------------------------------
+// 光・空
+// ---------------------------------------
+
+const hemi=new THREE.HemisphereLight(
+  0xe4efff,0xc7a98d,1.28
+);
+scene.add(hemi);
+
+const sun=new THREE.DirectionalLight(0xffe2b4,3.15);
+sun.castShadow=true;
+
+sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{
+  left:-15,right:15,top:15,bottom:-15,
+  near:.5,far:95
+});
+sun.shadow.camera.updateProjectionMatrix();
+
+sun.shadow.bias=-.00025;
+sun.shadow.normalBias=.025;
+sun.shadow.radius=4;
+
+scene.add(sun,sun.target);
+
+const sky=new THREE.Mesh(
+  new THREE.SphereGeometry(390,40,24),
+  new THREE.ShaderMaterial({
+    side:THREE.BackSide,
+    depthWrite:false,
+    uniforms:{
+      top:{value:new THREE.Color(0x789bb8)},
+      horizon:{value:new THREE.Color(0xe7dfd1)}
+    },
+    vertexShader:`
+      varying vec3 vPos;
+      void main(){
+        vPos=position;
+        gl_Position=projectionMatrix*modelViewMatrix*
+                    vec4(position,1.);
+      }
+    `,
+    fragmentShader:`
+      varying vec3 vPos;
+      uniform vec3 top;
+      uniform vec3 horizon;
+      void main(){
+        vec3 d=normalize(vPos);
+        float h=pow(max(d.y,0.),.48);
+        vec3 col=mix(horizon,top,h);
+        float glow=pow(max(dot(d,
+          normalize(vec3(-.45,.26,.8))),0.),12.);
+        col+=vec3(.32,.21,.09)*glow;
+        gl_FragColor=vec4(col,1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `
+  })
+);
+
+scene.add(sky);
+
+// ---------------------------------------
+// 物体操作・アニメーション
+// ---------------------------------------
+
+const animations=new Set();
+
+function action(obj,label,fn){
+  obj.userData.action={label,fn};
+}
+
+function movable(obj,name,w,d,height,solid=true){
+  obj.userData.move={
+    name,w,d,height,solid
+  };
+  return obj;
+}
+
+function toggle(obj,property,axis,a,b){
+  obj.userData.open=!obj.userData.open;
+
+  for(const an of animations){
+    if(an.obj===obj)animations.delete(an);
+  }
+
+  animations.add({
+    obj,property,axis,
+    target:obj.userData.open?b:a
+  });
+}
+
+function animateObjects(dt){
+  for(const a of animations){
+    const v=a.obj[a.property];
+    v[a.axis]+=(a.target-v[a.axis])*
+      (1-Math.exp(-10*dt));
+
+    if(Math.abs(v[a.axis]-a.target)<.001){
+      v[a.axis]=a.target;
+      animations.delete(a);
+    }
+  }
+}
+
+// ---------------------------------------
+// 家具：ベッド
+// ---------------------------------------
+
+function makeBed(room,x,z,r){
+  const g=movable(group(room,x,0,z),
+    "ベッド",1.78,2.34,1.1);
+
+  contact(g,2.55,3.14);
+
+  for(const a of [-1,1]){
+    for(const b of [-1,1]){
+      box(g,.095,.21,.095,M.darkwood,
+        a*.75,.105,b*1,.012);
+    }
+  }
+
+  box(g,1.78,.24,2.32,M.darkwood,0,.28,0,.035);
+  box(g,1.8,1.04,.105,M.darkwood,0,.58,-1.11,.035);
+
+  box(g,1.7,.265,2.17,M.cloth,0,.52,0,.105);
+
+  const duvetMat=clothColors[
+    Math.floor(r()*clothColors.length)
+  ];
+
+  const dg=new RoundedBoxGeometry(
+    1.79,.22,1.65,10,.102
+  );
+
+  const pos=dg.attributes.position;
+
+  for(let i=0;i<pos.count;i++){
+    const x=pos.getX(i);
+    const z=pos.getZ(i);
+    const y=pos.getY(i);
+
+    const fold=
+      Math.sin(x*13+z*3)*.014+
+      Math.sin(x*22-z*8)*.007+
+      Math.cos(z*9+x*4)*.013;
+
+    const edge=Math.max(0,Math.abs(x)-.68);
+
+    pos.setY(i,y+fold-edge*edge*1.45);
+  }
+
+  dg.computeVertexNormals();
+
+  const duvet=new THREE.Mesh(dg,duvetMat);
+  duvet.position.set(0,.716,.3);
+  duvet.castShadow=true;duvet.receiveShadow=true;
+  g.add(duvet);
+
+  box(g,1.73,.115,.22,M.cloth,
+    0,.79,-.47,.05);
+
+  for(let i=0;i<2;i++){
+    const p=box(g,.73,.195,.48,M.cloth,
+      i?-.395:.395,.737,-.79,.095);
+
+    p.rotation.y=(r()-.5)*.14;
+    p.rotation.x=.08;
+  }
+
+  action(duvet,
+    ()=>duvet.userData.open?"布団を戻す":"布団をめくる",
+    ()=>{
+      toggle(duvet,"scale","z",1,.51);
+    }
+  );
+
+  return g;
+}
+
+// ---------------------------------------
+// 家具：タンス
+// ---------------------------------------
+
+function makeWardrobe(room,x,z){
+  const g=movable(group(room,x,0,z),
+    "タンス",1.54,.65,2.26);
+
+  contact(g,2.2,1.2);
+
+  box(g,1.54,.1,.65,M.darkwood,0,.08,0,.014);
+  box(g,1.54,.075,.65,M.wood,0,2.22,0,.012);
+
+  for(const s of [-1,1]){
+    box(g,.06,2.13,.62,M.wood,
+      s*.738,1.15,0,.008);
+  }
+
+  box(g,1.43,2.12,.035,M.darkwood,
+    0,1.14,-.3);
+
+  for(const y of [.56,1.05,1.56,1.96]){
+    box(g,1.43,.035,.55,M.wood,0,y,0,.006);
+  }
+
+  for(let i=0;i<3;i++){
+    for(let j=0;j<3;j++){
+      box(g,.51,.085,.39,
+        clothColors[(i+j)%clothColors.length],
+        -.34,.625+i*.082+j*.5,.015,.028);
+    }
+  }
+
+  for(const s of [-1,1]){
+    const hinge=group(g,s*.74,.14,.325);
+
+    box(hinge,.733,2.02,.054,M.wood,
+      -s*.367,1.01,0,.012);
+
+    box(hinge,.024,.245,.04,M.metal,
+      -s*.65,1.02,.045,.009);
+
+    action(hinge,
+      ()=>hinge.userData.open?"タンスを閉める":"タンスを開ける",
+      ()=>toggle(hinge,"rotation","y",0,s*1.65)
+    );
+  }
+
+  return g;
+}
+
+// ---------------------------------------
+// 本と書類
+// ---------------------------------------
+
+function makeBook(parent,x,y,z,index,flat=false){
+  const g=movable(group(parent,x,y,z),
+    "本",.17,.235,.24,false);
+
+  const color=bookColors[index%bookColors.length];
+
+  box(g,.04,.22,.16,M.page,0,.11,0,.003);
+  box(g,.046,.232,.012,color,0,.116,.078,.004);
+
+  for(const s of [-1,1]){
+    box(g,.004,.232,.165,color,
+      s*.022,.116,0,.002);
+  }
+
+  box(g,.031,.006,.003,M.beige,0,.17,.086);
+  box(g,.026,.003,.003,M.beige,0,.155,.086);
+
+  if(flat){
+    g.rotation.z=PI/2;
+    g.position.y+=.025;
+    g.position.x+=.11;
+  }
+
+  action(g,"本を開く",()=>{
+    showNote(
+      "生活の記録",
+      "ここに住み始めて、ずいぶん時間が経った。"+
+      "窓から見える建物の数を数えてみたが、"+
+      "途中で分からなくなってしまった。<br><br>"+
+      "向かいの部屋にも、同じ本が置かれている。"
+    );
+  });
+
+  return g;
+}
+
+function documentItem(parent,x,y,z,n){
+  const g=movable(group(parent,x,y,z),
+    "書類",.21,.297,.008,false);
+
+  box(g,.21,.005,.297,M.page,0,.0025,0);
+
+  const sheet=new THREE.Mesh(
+    new THREE.PlaneGeometry(.209,.296),
+    M.document
+  );
+
+  sheet.rotation.x=-PI/2;
+  sheet.position.y=.0055;
+  g.add(sheet);
+
+  g.rotation.y=(n%5-2)*.06;
+
+  action(g,"書類を読む",()=>{
+    showNote(
+      "入居者管理記録",
+      `管理番号：${String(n).padStart(6,"0")}<br>`+
+      "区分：一般居住区画<br>"+
+      "入居状態：継続中<br><br>"+
+      "本区画の移動には共用ベランダを使用してください。"+
+      "共用通路以外の経路はありません。<br><br>"+
+      "退去予定日：未記入"
+    );
+  });
+
+  return g;
+}
+
+function showNote(title,text){
+  $("note").innerHTML=
+    `<h2>${title}</h2><hr><p>${text}</p>`+
+    `<small>E を押して閉じる</small>`;
+  $("note").style.display="block";
+  reading=true;
+}
+
+// ---------------------------------------
+// 引き出し付きの机
+// ---------------------------------------
+
+function makeDesk(room,x,z,r,id){
+  const g=movable(group(room,x,0,z),
+    "机",1.85,.8,.8);
+
+  contact(g,2.4,1.35);
+
+  box(g,1.85,.067,.8,M.wood,
+    0,.77,0,.017);
+
+  box(g,.063,.73,.74,M.darkwood,
+    -.86,.365,0,.009);
+
+  box(g,1.72,.26,.035,M.darkwood,
+    0,.59,-.36,.005);
+
+  for(const x of [.255,.86]){
+    box(g,.045,.73,.73,M.wood,
+      x,.365,0,.006);
+  }
+
+  box(g,.65,.065,.73,M.darkwood,
+    .56,.04,0,.006);
+
+  for(let i=0;i<3;i++){
+    const drawer=group(g,.555,.09+i*.218,0);
+
+    box(drawer,.56,.019,.64,M.darkwood,
+      0,.013,0);
+    box(drawer,.592,.205,.047,M.wood,
+      0,.108,.365,.009);
+
+    for(const s of [-1,1]){
+      box(drawer,.015,.15,.63,M.wood,
+        s*.27,.09,0);
+    }
+
+    box(drawer,.55,.15,.018,M.wood,
+      0,.09,-.307);
+
+    box(drawer,.145,.021,.035,M.metal,
+      0,.122,.407,.007);
+
+    for(let n=0;n<3;n++){
+      documentItem(drawer,
+        -.058+n*.027,.025+n*.009,.015,
+        id+i*3+n);
+    }
+
+    action(drawer,
+      ()=>drawer.userData.open?
+        "引き出しを閉める":"引き出しを開ける",
+      ()=>toggle(drawer,"position","z",0,.52)
+    );
+  }
+
+  for(let i=0;i<5;i++){
+    makeBook(g,-.75+i*.052,.805,-.24,
+      Math.floor(r()*8));
+  }
+
+  makeBook(g,.37,.805,-.13,2,true);
+  makeBook(g,.39,.857,-.13,5,true);
+
+  documentItem(g,-.14,.805,.08,id+42);
+
+  // ペン
+  const pen=cylinder(g,.006,.006,.149,
+    M.black,.14,.816,.18,12);
+  pen.rotation.z=PI/2;
+  pen.rotation.y=.4;
+
+  return g;
+}
+
+// ---------------------------------------
+// 照明とサイドテーブル
+// ---------------------------------------
+
+function makeLamp(room,x,z){
+  const table=movable(group(room,x,0,z),
+    "サイドテーブル",.55,.5,.55);
+
+  contact(table,.95,.85);
+
+  box(table,.55,.055,.5,M.wood,
+    0,.52,0,.012);
+
+  for(const a of [-1,1]){
+    for(const b of [-1,1]){
+      box(table,.045,.5,.045,M.darkwood,
+        a*.22,.25,b*.19,.007);
+    }
+  }
+
+  const g=movable(group(table,0,.55,0),
+    "卓上照明",.34,.34,.52,false);
+
+  cylinder(g,.12,.135,.035,M.metal,0,.018,0);
+  cylinder(g,.015,.019,.34,M.frame,0,.2,0);
+
+  const shadeMat=M.shade.clone();
+
+  cylinder(g,.13,.18,.225,
+    shadeMat,0,.39,0,40,true);
+
+  const bulbMat=mat(0xffe7bc,.44,{
+    emissive:0xffb76a,emissiveIntensity:1.7
+  });
+
+  const bulb=new THREE.Mesh(
+    new THREE.SphereGeometry(.053,20,12),
+    bulbMat
+  );
+  bulb.position.y=.385;
+  g.add(bulb);
+
+  const light=new THREE.PointLight(
+    0xffba72,5.8,4.8,2
+  );
+  light.position.set(0,.37,0);
+  g.add(light);
+
+  let on=true;
+
+  function update(){
+    light.intensity=on?5.8:0;
+    bulbMat.emissiveIntensity=on?1.7:0;
+    shadeMat.emissive.setHex(on?0xbe7838:0);
+    shadeMat.emissiveIntensity=on?.32:0;
+  }
+  update();
+
+  action(g,()=>on?"照明を消す":"照明をつける",()=>{
+    on=!on;update();
+  });
+
+  room.userData.lamp=light;
+
+  return table;
+}
+
+// ---------------------------------------
+// 段ボール箱
+// ---------------------------------------
+
+function makeBox(room,x,z){
+  const g=movable(group(room,x,0,z),
+    "段ボール箱",.62,.47,.45);
+
+  contact(g,.98,.84);
+
+  box(g,.6,.018,.46,M.cardboard,0,.012,0);
+
+  for(const s of [-1,1]){
+    box(g,.015,.43,.46,M.cardboard,
+      s*.295,.225,0,.003);
+    box(g,.6,.43,.015,M.cardboard,
+      0,.225,s*.225,.003);
+  }
+
+  for(let i=0;i<3;i++){
+    makeBook(g,-.16,.035+i*.055,0,3+i,true);
+  }
+
+  const lid=group(g,0,.445,-.23);
+  box(lid,.62,.025,.47,M.cardboard,
+    0,0,.235,.004);
+
+  box(lid,.07,.003,.47,M.tape,
+    0,.014,.235);
+
+  action(lid,
+    ()=>lid.userData.open?"箱を閉じる":"箱を開く",
+    ()=>toggle(lid,"rotation","x",0,-1.88)
+  );
+
+  return g;
+}
+
+// ---------------------------------------
+// ゴミ箱
+// ---------------------------------------
+
+function makeBin(room,x,z){
+  const g=movable(group(room,x,0,z),
+    "ゴミ箱",.36,.36,.43);
+
+  contact(g,.63,.63);
+
+  const binMat=mat(0x777a78,.53,{
+    metalness:.3,side:THREE.DoubleSide
+  });
+
+  cylinder(g,.17,.135,.395,binMat,
+    0,.2,0,32,true);
+
+  cylinder(g,.135,.135,.015,M.black,
+    0,.03,0);
+
+  for(let i=0;i<5;i++){
+    const crumple=new THREE.Mesh(
+      new THREE.DodecahedronGeometry(.048),
+      M.page
+    );
+    crumple.position.set(
+      Math.sin(i)*.08,.12+i*.043,Math.cos(i)*.07
+    );
+    crumple.rotation.set(i,i*.6,i*.4);
+    g.add(crumple);
+  }
+
+  const hinge=group(g,0,.405,-.164);
+  cylinder(hinge,.18,.18,.025,binMat,
+    0,.01,.164);
+
+  action(hinge,
+    ()=>hinge.userData.open?"ゴミ箱を閉じる":"ゴミ箱を開く",
+    ()=>toggle(hinge,"rotation","x",0,-1.85)
+  );
+
+  return g;
+}
+
+// ---------------------------------------
+// カーテン
+// ---------------------------------------
+
+function curtain(room,x){
+  const geo=new THREE.PlaneGeometry(
+    .84,2.83,36,18
+  );
+
+  const a=geo.attributes.position;
+
+  for(let i=0;i<a.count;i++){
+    const xx=a.getX(i),yy=a.getY(i);
+
+    a.setZ(i,
+      Math.sin(xx*39)*.064+
+      Math.cos(xx*22)*.032+
+      Math.sin(yy*2+xx*8)*.017
+    );
+
+    a.setY(i,yy+Math.sin(xx*22)*.012);
+  }
+
+  geo.computeVertexNormals();
+
+  const m=mat(0xd5cbb9,.98,{
+    map:fabric,side:THREE.DoubleSide
+  });
+
+  const o=new THREE.Mesh(geo,m);
+  o.position.set(x,1.59,3.23);
+  o.castShadow=true;o.receiveShadow=true;
+  room.add(o);
+}
+
+// ---------------------------------------
+// 建物の遠景用ファサード
+// ---------------------------------------
+
+function facadeTexture(seed){
+  const r=rng(seed);
+
+  return texture(512,2048,(c,w,h)=>{
+    const base=108+r()*43;
+
+    c.fillStyle=`rgb(${base+7},${base+6},${base})`;
+    c.fillRect(0,0,w,h);
+
+    const rows=24;
+    const cols=5;
+    const sw=w/cols;
+    const sh=h/rows;
+
+    for(let y=0;y<rows;y++){
+      c.fillStyle="#42474848";
+      c.fillRect(0,y*sh,w,4);
+
+      c.fillStyle="#ffffff35";
+      c.fillRect(0,y*sh+5,w,2);
+
+      for(let x=0;x<cols;x++){
+        const px=x*sw+13;
+        const py=y*sh+13;
+        const ww=sw-26;
+        const hh=sh-25;
+
+        c.fillStyle="#262f38";
+        c.fillRect(px-3,py-3,ww+6,hh+6);
+
+        const lit=r()<.15;
+
+        const grad=c.createLinearGradient(
+          px,py,px,py+hh
+        );
+
+        if(lit){
+          grad.addColorStop(0,"#e8c691");
+          grad.addColorStop(1,"#947a58");
+        }else{
+          const v=45+r()*38;
+          grad.addColorStop(0,
+            `rgb(${v+18},${v+30},${v+40})`);
+          grad.addColorStop(1,
+            `rgb(${v-10},${v},${v+8})`);
+        }
+
+        c.fillStyle=grad;
+        c.fillRect(px,py,ww,hh);
+
+        if(r()<.36){
+          c.fillStyle="#d7d0bc65";
+          c.fillRect(px,py,ww,hh*r()*.8);
+        }
+
+        c.fillStyle="#353b3d";
+        c.fillRect(px+ww*.5,py,3,hh);
+        c.fillRect(px,py+hh*.72,ww,2);
+
+        if(r()<.25){
+          c.fillStyle="#a7a7a2";
+          c.fillRect(px+ww-19,py+hh-4,24,13);
+          c.fillStyle="#474d51";
+          for(let j=0;j<4;j++)
+            c.fillRect(px+ww-17,py+hh+j*2,18,1);
+        }
+
+        c.fillStyle="#31333420";
+        c.fillRect(px-2,py+hh+3,ww+7,5+r()*6);
+      }
+    }
+
+    grain(c,w,h,105000,.12);
+  });
+}
+
+const facades=Array.from({length:6},(_,i)=>
+  mat(0xffffff,.75,{map:facadeTexture(i*661+14)})
+);
+
+const STEP=16;
+const rooms=new Map();
+const city=new Map();
+const visited=new Set();
+
+function key(x,z){return `${x},${z}`;}
+
+function towerBlock(p,w,h,d,y,m){
+  const geo=new THREE.BoxGeometry(w,h,d);
+  const uv=geo.attributes.uv;
+
+  for(let i=0;i<uv.count;i++){
+    uv.setY(i,uv.getY(i)*h/78);
+  }
+
+  const mesh=new THREE.Mesh(geo,m);
+  mesh.position.y=y;
+  mesh.receiveShadow=true;
+  p.add(mesh);
+  return mesh;
+}
+
+function makeTower(ix,iz){
+  const r=rng(seedAt(ix,iz));
+  const g=group(scene,ix*STEP,0,iz*STEP);
+
+  const m=facades[Math.floor(r()*facades.length)];
+  const top=8+Math.floor(r()*22)*3.3;
+  const depth=128;
+
+  towerBlock(g,8.1,depth,7.1,
+    -depth/2-.12,m);
+
+  towerBlock(g,8.1,top,7.1,
+    3.34+top/2,m);
+
+  const middle=towerBlock(g,8.1,3.46,7.1,
+    1.61,m);
+
+  middle.userData.proxy=true;
+  g.userData.middle=middle;
+
+  box(g,8.24,.2,7.24,M.concrete,
+    0,top+3.4,0);
+
+  box(g,2.8,1.6,2.4,M.concrete,
+    -.75,top+4.24,-.4);
+
+  for(let i=0;i<3;i++){
+    const h=.9+r()*2.6;
+    cylinder(g,.03,.04,h,M.frame,
+      1+i*.35,top+3.5+h/2,-1.4,8);
+  }
+
+  return g;
+}
+
+// ---------------------------------------
+// ベランダ・空中通路
+// ---------------------------------------
+
+function railing(p,x,z,length,alongX=true){
+  const g=group(p,x,0,z);
+
+  if(!alongX)g.rotation.y=PI/2;
+
+  box(g,length,.055,.065,M.frame,
+    0,1.1,0,.012);
+
+  box(g,length,.035,.045,M.frame,
+    0,.17,0);
+
+  const count=Math.ceil(length/1.8);
+
+  for(let i=0;i<=count;i++){
+    box(g,.04,1.1,.04,M.frame,
+      -length/2+length*i/count,.55,0);
+  }
+
+  const glass=box(g,length-.02,.89,.014,
+    M.glass,0,.62,0);
+
+  glass.castShadow=false;
+}
+
+function makeBalcony(room){
+  // 各部屋の前方に幅広のベランダ
+  box(room,8.1,.17,1.95,M.concrete,
+    0,-.085,4.48);
+
+  // 東西方向の連絡通路
+  box(room,7.9,.17,1.4,M.concrete,
+    8,-.085,4.75);
+
+  // 南北方向の連絡通路
+  box(room,1.4,.17,14.6,M.concrete,
+    8,-.085,12.75);
+
+  railing(room,0,5.45,8.1);
+  railing(room,5.675,5.45,3.25);
+  railing(room,10.325,5.45,3.25);
+
+  railing(room,5.675,4.05,3.25);
+  railing(room,10.325,4.05,3.25);
+
+  railing(room,7.3,12.75,14.6,false);
+  railing(room,8.7,12.75,14.6,false);
+
+  for(const s of [-1,1]){
+    railing(room,s*4.05,3.8,.5,false);
+  }
+}
+
+// ---------------------------------------
+// 部屋の生成
+// ---------------------------------------
+
+function makeRoom(ix,iz){
+  const r=rng(seedAt(ix,iz));
+  const room=group(scene,ix*STEP,0,iz*STEP);
+
+  room.userData.ix=ix;
+  room.userData.iz=iz;
+
+  makeBalcony(room);
+
+  box(room,8.1,.16,7.1,M.floor,0,-.08,0);
+  box(room,8.1,.17,7.1,M.ceiling,0,3.265,0);
+
+  // 壁
+  box(room,8.1,3.2,.15,M.wall,0,1.6,-3.48);
+
+  for(const s of [-1,1]){
+    box(room,.15,3.2,7,M.wall,
+      s*3.98,1.6,0);
+
+    box(room,.042,.105,6.88,M.darkwood,
+      s*3.88,.053,0,.005);
+  }
+
+  box(room,7.8,.105,.042,M.darkwood,
+    0,.053,-3.38,.005);
+
+  // 窓枠
+  for(const s of [-1,1]){
+    box(room,.64,3.2,.17,M.wall,
+      s*3.63,1.6,3.48);
+
+    box(room,.075,2.89,.12,M.frame,
+      s*3.29,1.49,3.43);
+
+    // 中央部分だけが出入口
+    const pane=box(room,2.36,2.79,.024,
+      M.glass,s*2.08,1.46,3.46);
+
+    pane.castShadow=false;
+
+    for(const xx of [.89,2.12]){
+      box(room,.046,2.85,.07,M.frame,
+        s*xx,1.47,3.445,.005);
+    }
+  }
+
+  box(room,6.65,.24,.18,M.wall,0,3.07,3.46);
+  box(room,6.64,.065,.11,M.frame,0,2.916,3.43);
+  box(room,6.62,.036,.14,M.frame,0,.018,3.44);
+
+  curtain(room,-3.18);
+  curtain(room,3.18);
+
+  // 天井照明
+  cylinder(room,.32,.34,.075,M.white,
+    0,3.144,0);
+
+  const ceilingLight=new THREE.PointLight(
+    0xffe0b0,4.5,6,2
+  );
+  ceilingLight.position.set(0,2.88,0);
+  room.add(ceilingLight);
+
+  room.userData.ceilingLight=ceilingLight;
+
+  // 壁スイッチ
+  const sw=box(room,.085,.14,.026,M.white,
+    3.57,1.25,3.381,.008);
+
+  let ceilingOn=true;
+  action(sw,"天井照明を切り替える",()=>{
+    ceilingOn=!ceilingOn;
+    ceilingLight.intensity=ceilingOn?4.5:0;
+  });
+
+  // 建物ごとに左右反転や位置を変える
+  const side=r()>.5?1:-1;
+
+  const bedX=-side*2.7;
+  const deskX=side*2.48;
+  const deskZ=-2.73+r()*.63;
+
+  makeBed(room,bedX,-1.85+r()*.65,r);
+
+  makeWardrobe(room,
+    (r()-.5)*.48,-3.035);
+
+  makeDesk(room,deskX,deskZ,r,
+    Math.abs(seedAt(ix,iz))%890000);
+
+  makeLamp(room,-side*1.39,-1.66);
+
+  makeBox(room,
+    side*(2.5+r()*.5),.47+r()*.6);
+
+  makeBin(room,
+    side*3.42,deskZ+.84);
+
+  // 小さな敷物
+  const rugMat=clothColors[
+    Math.floor(r()*clothColors.length)
+  ];
+
+  const rug=box(room,2.45,.018,1.65,
+    rugMat,0,.012,.57,.008);
+
+  rug.rotation.y=(r()-.5)*.12;
+
+  // 巾木付近の接地感
+  contact(room,8.4,1.1,0,.008,-3.33);
+
+  return room;
+}
+
+// ---------------------------------------
+// 無限生成と読み込み管理
+// ---------------------------------------
+
+let cellX=Infinity,cellZ=Infinity;
+
+function updateWorld(force=false){
+  const cx=Math.round(camera.position.x/STEP);
+  const cz=Math.round(camera.position.z/STEP);
+
+  if(!force&&cx===cellX&&cz===cellZ)return;
+
+  cellX=cx;cellZ=cz;
+
+  for(let x=cx-9;x<=cx+9;x++){
+    for(let z=cz-9;z<=cz+9;z++){
+      if(Math.hypot(x-cx,z-cz)>9.6)continue;
+      const k=key(x,z);
+
+      if(!city.has(k)){
+        city.set(k,makeTower(x,z));
+      }
+    }
+  }
+
+  for(const [k,g] of city){
+    const x=g.position.x/STEP;
+    const z=g.position.z/STEP;
+
+    if(Math.hypot(x-cx,z-cz)>10.5){
+      scene.remove(g);
+      city.delete(k);
+    }
+  }
+
+  // 周辺9区画の室内を詳細生成
+  for(let x=cx-1;x<=cx+1;x++){
+    for(let z=cz-1;z<=cz+1;z++){
+      const k=key(x,z);
+
+      if(!rooms.has(k)){
+        const room=makeRoom(x,z);
+        rooms.set(k,room);
+      }
+
+      const tower=city.get(k);
+      if(tower)tower.userData.middle.visible=false;
+    }
+  }
+
+  for(const [k,room] of rooms){
+    const {ix,iz}=room.userData;
+
+    if(Math.abs(ix-cx)>1||Math.abs(iz-cz)>1){
+      if(held&&room===heldRoom)continue;
+
+      scene.remove(room);
+      rooms.delete(k);
+
+      const tower=city.get(k);
+      if(tower)tower.userData.middle.visible=true;
+    }
+  }
+
+  // 現在地付近だけ動的照明を有効化
+  for(const room of rooms.values()){
+    const {ix,iz,lamp,ceilingLight}=room.userData;
+    const near=ix===cx&&iz===cz;
+
+    if(lamp)lamp.visible=near;
+    if(ceilingLight)ceilingLight.visible=near;
+  }
+
+  sun.target.position.set(cx*STEP,0,cz*STEP);
+  sun.position.set(cx*STEP-22,24,cz*STEP+34);
+  sun.target.updateMatrixWorld();
+
+  $("location").textContent=
+    `RESIDENCE / ${cx} : ${cz} / 38F`;
+}
+
+// ---------------------------------------
+// 当たり判定
+// ---------------------------------------
+
+const solids=[];
+const tempPos=new V3();
+const tempQuat=new THREE.Quaternion();
+
+function collectSolids(){
+  solids.length=0;
+
+  for(const room of rooms.values()){
+    room.traverse(o=>{
+      const m=o.userData.move;
+      if(!m||!m.solid||o===held)return;
+
+      o.getWorldPosition(tempPos);
+      o.getWorldQuaternion(tempQuat);
+
+      const rot=new THREE.Euler().setFromQuaternion(
+        tempQuat,"YXZ"
+      );
+
+      const c=Math.abs(Math.cos(rot.y));
+      const s=Math.abs(Math.sin(rot.y));
+
+      solids.push({
+        x:tempPos.x,z:tempPos.z,
+        w:(m.w*c+m.d*s)*.5,
+        d:(m.d*c+m.w*s)*.5
+      });
+    });
+  }
+}
+
+function canStand(x,z){
+  const ix=Math.round(x/STEP);
+  const iz=Math.round(z/STEP);
+
+  const lx=x-ix*STEP;
+  const lz=z-iz*STEP;
+
+  const ax=Math.abs(lx);
+
+  // 室内とベランダ
+  const interior=ax<3.7&&lz>-3.2&&lz<3.23;
+
+  const doorway=ax<.69&&lz>3.05&&lz<4.0;
+
+  const balcony=ax<3.85&&lz>3.69&&lz<5.23;
+
+  // 横方向連絡通路
+  const cross=lz>4.26&&lz<5.23;
+
+  // 縦方向連絡通路
+  const vertical=ax>7.53;
+
+  if(!(interior||doorway||balcony||cross||vertical))
+    return false;
+
+  for(const b of solids){
+    if(Math.abs(x-b.x)<b.w+.19&&
+       Math.abs(z-b.z)<b.d+.19)
+      return false;
+  }
+
+  return true;
+}
+
+// ---------------------------------------
+// 視点・プレイヤー操作
+// ---------------------------------------
+
+const keys={};
+
+let yaw=PI,pitch=-.055;
+let reading=false;
+let held=null;
+let heldRoom=null;
+let heldRotation=0;
+let currentAction=null;
+let currentMove=null;
+let bob=0;
+let moving=false;
+
+camera.position.set(.1,1.61,.28);
+camera.rotation.set(pitch,yaw,0,"YXZ");
+
+function locked(){
+  return document.pointerLockElement===renderer.domElement;
+}
+
+$("start").onclick=()=>{
+  renderer.domElement.requestPointerLock();
+};
+
+document.addEventListener("pointerlockchange",()=>{
+  $("start").style.display=locked()?"none":"flex";
+  $("hud").style.display=locked()?"block":"none";
+
+  if(!locked()){
+    for(const k in keys)keys[k]=false;
+  }
+});
+
+document.addEventListener("mousemove",e=>{
+  if(!locked()||reading)return;
+
+  yaw-=e.movementX*.0018;
+  pitch-=e.movementY*.0018;
+
+  pitch=clamp(pitch,-1.43,1.4);
+});
+
+document.addEventListener("keydown",e=>{
+  if(!locked())return;
+
+  keys[e.code]=true;
+
+  if(e.repeat)return;
+
+  if(e.code==="KeyE"){
+    if(reading){
+      reading=false;
+      $("note").style.display="none";
+      return;
+    }
+
+    if(!held&&currentAction){
+      currentAction.fn();
+    }
+  }
+
+  if(reading)return;
+
+  if(e.code==="KeyG"){
+    if(held)dropObject();
+    else if(currentMove)pickObject(currentMove);
+  }
+
+  if(e.code==="KeyR"&&held){
+    heldRotation+=PI/4;
+  }
+});
+
+document.addEventListener("keyup",e=>{
+  keys[e.code]=false;
+});
+
+function updatePlayer(dt){
+  if(!locked()||reading)return;
+
+  const dx=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+  const dz=(keys.KeyW?1:0)-(keys.KeyS?1:0);
+
+  const speed=held?1.7:
+    (keys.ShiftLeft||keys.ShiftRight?4.3:2.55);
+
+  const len=Math.hypot(dx,dz)||1;
+
+  const mx=(Math.cos(yaw)*dx-Math.sin(yaw)*dz)
+    /len*speed*dt;
+
+  const mz=(-Math.sin(yaw)*dx-Math.cos(yaw)*dz)
+    /len*speed*dt;
+
+  const p=camera.position;
+
+  if(canStand(p.x+mx,p.z))p.x+=mx;
+  if(canStand(p.x,p.z+mz))p.z+=mz;
+
+  moving=dx!==0||dz!==0;
+
+  if(moving)bob+=dt*speed*3.5;
+
+  p.y=THREE.MathUtils.lerp(
+    p.y,1.61+(moving?Math.sin(bob)*.014:0),
+    1-Math.exp(-9*dt)
+  );
+
+  camera.rotation.set(pitch,yaw,0,"YXZ");
+
+  const ix=Math.round(p.x/STEP);
+  const iz=Math.round(p.z/STEP);
+
+  const lx=p.x-ix*STEP;
+  const lz=p.z-iz*STEP;
+
+  if(Math.abs(lx)<3.7&&Math.abs(lz)<3.2){
+    visited.add(key(ix,iz));
+  }
+
+  $("status").textContent=
+    `探索した部屋　${visited.size}`;
+}
+
+// ---------------------------------------
+// レイキャスト
+// ---------------------------------------
+
+function trace(){
+  currentAction=null;
+  currentMove=null;
+
+  if(held||reading){
+    if(held)showPrompt("G 置く　／　R 回転");
+    else hidePrompt();
+    return;
+  }
+
+  ray.setFromCamera(new THREE.Vector2(0,0),camera);
+  ray.far=3.4;
+
+  const targets=[];
+
+  for(const room of rooms.values()){
+    if(room.position.distanceTo(camera.position)<14)
+      targets.push(room);
+  }
+
+  const hits=ray.intersectObjects(targets,true);
+
+  for(const hit of hits){
+    let o=hit.object;
+
+    if(o.userData.ignore||
+      o.material===M.glass)continue;
+
+    while(o){
+      if(!currentAction&&o.userData.action)
+        currentAction=o.userData.action;
+
+      if(!currentMove&&o.userData.move)
+        currentMove=o;
+
+      o=o.parent;
+    }
+
+    break;
+  }
+
+  const labels=[];
+
+  if(currentAction){
+    let l=currentAction.label;
+    if(typeof l==="function")l=l();
+    labels.push("E "+l);
+  }
+
+  if(currentMove){
+    labels.push("G "+currentMove.userData.move.name+"を持つ");
+  }
+
+  if(labels.length)showPrompt(labels.join("　／　"));
+  else hidePrompt();
+}
+
+function showPrompt(t){
+  $("prompt").textContent=t;
+  $("prompt").style.display="block";
+}
+
+function hidePrompt(){
+  $("prompt").style.display="none";
+}
+
+// ---------------------------------------
+// 家具・小物を持つ
+// ---------------------------------------
+
+function pickObject(obj){
+  held=obj;
+
+  let p=obj;
+
+  while(p&&p.userData.ix===undefined)p=p.parent;
+
+  heldRoom=p;
+  scene.attach(obj);
+
+  heldRotation=obj.rotation.y;
+
+  obj.traverse(o=>{
+    if(o.userData.ignore)o.visible=false;
+  });
+}
+
+function updateHeld(dt){
+  if(!held)return;
+
+  const m=held.userData.move;
+  const large=m.solid;
+  const dist=large?2.12:.92;
+
+  const desired=new V3(
+    camera.position.x-Math.sin(yaw)*dist,
+    large?.085:
+      camera.position.y-.24+Math.sin(pitch)*.75,
+    camera.position.z-Math.cos(yaw)*dist
+  );
+
+  held.position.lerp(desired,1-Math.exp(-12*dt));
+
+  held.rotation.y+=
+    (heldRotation-held.rotation.y)*(1-Math.exp(-10*dt));
+}
+
+function dropObject(){
+  if(!held)return;
+
+  const pos=held.position;
+
+  const ix=Math.round(pos.x/STEP);
+  const iz=Math.round(pos.z/STEP);
+
+  const room=rooms.get(key(ix,iz));
+  if(!room)return;
+
+  const m=held.userData.move;
+
+  const angle=held.rotation.y;
+  const c=Math.abs(Math.cos(angle));
+  const s=Math.abs(Math.sin(angle));
+
+  const hw=(m.w*c+m.d*s)*.5;
+  const hd=(m.d*c+m.w*s)*.5;
+
+  pos.x=clamp(pos.x,
+    ix*STEP-3.8+hw,ix*STEP+3.8-hw);
+
+  pos.z=clamp(pos.z,
+    iz*STEP-3.32+hd,iz*STEP+3.2-hd);
+
+  if(m.solid){
+    if(Math.abs(pos.x-camera.position.x)<hw+.22&&
+       Math.abs(pos.z-camera.position.z)<hd+.22){
+      return;
+    }
+
+    for(const b of solids){
+      if(Math.abs(pos.x-b.x)<hw+b.w-.03&&
+         Math.abs(pos.z-b.z)<hd+b.d-.03){
+        return;
+      }
+    }
+
+    pos.y=0;
+  }else{
+    downRay.set(
+      new V3(pos.x,2.7,pos.z),
+      new V3(0,-1,0)
+    );
+
+    const hits=downRay.intersectObject(room,true);
+
+    const hit=hits.find(h=>
+      !h.object.userData.ignore&&
+      h.object.material!==M.glass&&
+      h.point.y<2.3
+    );
+
+    pos.y=hit?hit.point.y+.006:.006;
+
+    if(Math.abs(held.rotation.z)>1)
+      pos.y+=.025;
+  }
+
+  room.attach(held);
+
+  held.traverse(o=>{
+    if(o.userData.ignore)o.visible=true;
+  });
+
+  held=null;heldRoom=null;
+}
+
+// ---------------------------------------
+// 描画
+// ---------------------------------------
+
+updateWorld(true);
+
+visited.add(key(0,0));
+
+let timer=0;
+
+function render(){
+  requestAnimationFrame(render);
+
+  const dt=Math.min(clock.getDelta(),.045);
+
+  timer+=dt;
+
+  animateObjects(dt);
+
+  updateWorld();
+
+  if(timer>.09){
+    collectSolids();
+    timer=0;
+  }
+
+  updatePlayer(dt);
+  updateHeld(dt);
+
+  camera.updateMatrixWorld();
+
+  sky.position.copy(camera.position);
+
+  if(locked())trace();
+
+  renderer.render(scene,camera);
+}
+
+render();
+
+addEventListener("resize",()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+</script>
+</body>
+</html>
